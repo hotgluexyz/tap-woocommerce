@@ -4,7 +4,7 @@ import copy
 import json
 import logging
 from datetime import datetime, timedelta
-from typing import Any, Dict, Iterable, Optional, Callable
+from typing import Any, Callable, Dict, Iterable, Optional
 
 import backoff
 import requests
@@ -226,25 +226,33 @@ class WooCommerceStream(RESTStream):
             raise InvalidCredentialsError(msg)
         try:
             payload = response.json()
-        except:
+        except ValueError:
             raise RetriableAPIError(f"Invalid JSON: {body}")
 
-        if (
+        if not (
             response.status_code == 200
             and isinstance(payload, dict)
             and isinstance(payload.get("code"), str)
             and isinstance(payload.get("message"), str)
             and "data" in payload
         ):
-            data = payload["data"]
-            status = str(data.get("status", "")) if isinstance(data, dict) else ""
-            msg = f"HTTP 200 for {self.path}: WordPress REST error {payload['code']!r}"
-            if len(status) == 3 and status.isdecimal():
-                error_status = int(status)
-                msg += f" (data.status={error_status})"
-                if error_status == 429 or 500 <= error_status < 600:
-                    raise RetriableAPIError(msg)
-            raise FatalAPIError(msg)
+            return
+
+        data = payload["data"]
+        status = str(data.get("status", "")) if isinstance(data, dict) else ""
+        error_status = int(status) if len(status) == 3 and status.isdecimal() else None
+        preview = {
+            "code": payload["code"],
+            "message": "[redacted]",
+            "data": {"status": error_status} if error_status is not None else "[redacted]",
+        }
+        body = json.dumps(preview)
+        secrets = (self.config.get("consumer_key"), self.config.get("consumer_secret"))
+        for secret in filter(None, secrets):
+            body = body.replace(json.dumps(secret)[1:-1], "[redacted]")
+        msg = f"Received 200 response with unexpected body:\n{body[:500]}\nEndpoint: {self.path}"
+        self.logger.warning("%s", msg)
+        raise FatalAPIError(msg)
 
     def request_decorator(self, func: Callable) -> Callable:
         """Instantiate a decorator for handling request failures."""
