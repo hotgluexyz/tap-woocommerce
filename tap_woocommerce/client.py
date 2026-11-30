@@ -229,23 +229,32 @@ class WooCommerceStream(RESTStream):
         except ValueError:
             raise RetriableAPIError(f"Invalid JSON: {body}")
 
-        if not (
-            response.status_code == 200
-            and isinstance(payload, dict)
+        if response.status_code != 200 or (
+            isinstance(payload, list)
+            and all(isinstance(record, dict) and record for record in payload)
+        ):
+            return
+
+        if (
+            isinstance(payload, dict)
             and isinstance(payload.get("code"), str)
             and isinstance(payload.get("message"), str)
             and "data" in payload
         ):
-            return
+            data = payload["data"]
+            status = str(data.get("status", "")) if isinstance(data, dict) else ""
+            error_status = int(status) if len(status) == 3 and status.isdecimal() else None
+            preview = {
+                "code": payload["code"],
+                "message": "[redacted]",
+                "data": {"status": error_status} if error_status is not None else "[redacted]",
+            }
+        else:
+            preview = {
+                "type": type(payload).__name__,
+                "expected": "a list of non-empty objects",
+            }
 
-        data = payload["data"]
-        status = str(data.get("status", "")) if isinstance(data, dict) else ""
-        error_status = int(status) if len(status) == 3 and status.isdecimal() else None
-        preview = {
-            "code": payload["code"],
-            "message": "[redacted]",
-            "data": {"status": error_status} if error_status is not None else "[redacted]",
-        }
         body = json.dumps(preview)
         secrets = (self.config.get("consumer_key"), self.config.get("consumer_secret"))
         for secret in filter(None, secrets):
@@ -359,4 +368,17 @@ class WooCommerceStream(RESTStream):
                 transformed_record = self.post_process(record, context)
                 if transformed_record is None:
                     continue
+
+                missing_keys = [
+                    key for key in self.primary_keys
+                    if transformed_record.get(key) is None
+                ]
+                if missing_keys:
+                    msg = (
+                        f"Missing primary key(s) {', '.join(missing_keys)} "
+                        f"in record from {self.path}"
+                    )
+                    self.logger.warning("%s", msg)
+                    raise FatalAPIError(msg)
+
                 yield transformed_record
