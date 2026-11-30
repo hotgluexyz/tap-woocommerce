@@ -14,7 +14,7 @@ from random_user_agent.params import SoftwareName, OperatingSystem, Popularity
 from hotglue_singer_sdk.authenticators import BasicAuthenticator
 from hotglue_singer_sdk.helpers.jsonpath import extract_jsonpath
 from hotglue_singer_sdk.streams import RESTStream
-from hotglue_singer_sdk.exceptions import RetriableAPIError
+from hotglue_singer_sdk.exceptions import FatalAPIError, RetriableAPIError
 from hotglue_etl_exceptions import InvalidCredentialsError
 from http.client import RemoteDisconnected
 from requests.exceptions import ChunkedEncodingError
@@ -225,9 +225,26 @@ class WooCommerceStream(RESTStream):
             )
             raise InvalidCredentialsError(msg)
         try:
-            response.json()
+            payload = response.json()
         except:
             raise RetriableAPIError(f"Invalid JSON: {body}")
+
+        if (
+            response.status_code == 200
+            and isinstance(payload, dict)
+            and isinstance(payload.get("code"), str)
+            and isinstance(payload.get("message"), str)
+            and "data" in payload
+        ):
+            data = payload["data"]
+            status = str(data.get("status", "")) if isinstance(data, dict) else ""
+            msg = f"HTTP 200 for {self.path}: WordPress REST error {payload['code']!r}"
+            if len(status) == 3 and status.isdecimal():
+                error_status = int(status)
+                msg += f" (data.status={error_status})"
+                if error_status == 429 or 500 <= error_status < 600:
+                    raise RetriableAPIError(msg)
+            raise FatalAPIError(msg)
 
     def request_decorator(self, func: Callable) -> Callable:
         """Instantiate a decorator for handling request failures."""
