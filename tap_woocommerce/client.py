@@ -4,7 +4,7 @@ import copy
 import json
 import logging
 from datetime import datetime, timedelta
-from typing import Any, Dict, Iterable, Optional, Callable
+from typing import Any, Callable, Dict, Iterable, Optional
 
 import backoff
 import requests
@@ -14,7 +14,7 @@ from random_user_agent.params import SoftwareName, OperatingSystem, Popularity
 from hotglue_singer_sdk.authenticators import BasicAuthenticator
 from hotglue_singer_sdk.helpers.jsonpath import extract_jsonpath
 from hotglue_singer_sdk.streams import RESTStream
-from hotglue_singer_sdk.exceptions import RetriableAPIError
+from hotglue_singer_sdk.exceptions import FatalAPIError, RetriableAPIError
 from hotglue_etl_exceptions import InvalidCredentialsError
 from http.client import RemoteDisconnected
 from requests.exceptions import ChunkedEncodingError
@@ -225,9 +225,43 @@ class WooCommerceStream(RESTStream):
             )
             raise InvalidCredentialsError(msg)
         try:
-            response.json()
-        except:
+            payload = response.json()
+        except ValueError:
             raise RetriableAPIError(f"Invalid JSON: {body}")
+
+        if response.status_code != 200 or (
+            isinstance(payload, list)
+            and all(isinstance(record, dict) and record for record in payload)
+        ):
+            return
+
+        if (
+            isinstance(payload, dict)
+            and isinstance(payload.get("code"), str)
+            and isinstance(payload.get("message"), str)
+            and "data" in payload
+        ):
+            data = payload["data"]
+            status = str(data.get("status", "")) if isinstance(data, dict) else ""
+            error_status = int(status) if len(status) == 3 and status.isdecimal() else None
+            preview = {
+                "code": payload["code"],
+                "message": "[redacted]",
+                "data": {"status": error_status} if error_status is not None else "[redacted]",
+            }
+        else:
+            preview = {
+                "type": type(payload).__name__,
+                "expected": "a list of non-empty objects",
+            }
+
+        body = json.dumps(preview)
+        secrets = (self.config.get("consumer_key"), self.config.get("consumer_secret"))
+        for secret in filter(None, secrets):
+            body = body.replace(json.dumps(secret)[1:-1], "[redacted]")
+        msg = f"Received 200 response with unexpected body:\n{body[:500]}\nEndpoint: {self.path}"
+        self.logger.warning("%s", msg)
+        raise FatalAPIError(msg)
 
     def request_decorator(self, func: Callable) -> Callable:
         """Instantiate a decorator for handling request failures."""
@@ -334,4 +368,17 @@ class WooCommerceStream(RESTStream):
                 transformed_record = self.post_process(record, context)
                 if transformed_record is None:
                     continue
+
+                missing_keys = [
+                    key for key in self.primary_keys
+                    if transformed_record.get(key) is None
+                ]
+                if missing_keys:
+                    msg = (
+                        f"Missing primary key(s) {', '.join(missing_keys)} "
+                        f"in record from {self.path}"
+                    )
+                    self.logger.warning("%s", msg)
+                    raise FatalAPIError(msg)
+
                 yield transformed_record
