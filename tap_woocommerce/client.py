@@ -194,6 +194,13 @@ class WooCommerceStream(RESTStream):
         result["User-Agent"] = self.user_agents.get_random_user_agent().strip()
         return result
 
+    def _redact_secrets(self, text: str) -> str:
+        """Strip WooCommerce API credentials from log-safe text."""
+        secrets = (self.config.get("consumer_key"), self.config.get("consumer_secret"))
+        for secret in filter(None, secrets):
+            text = text.replace(secret, "[redacted]")
+        return text
+
     def validate_response(self, response: requests.Response) -> None:
         """Validate HTTP response."""
         content_type = response.headers.get("Content-Type", "").lower()
@@ -210,11 +217,13 @@ class WooCommerceStream(RESTStream):
             # NOTE: We return because there's no need for further validation
             return
         elif 500 <= response.status_code < 600 or response.status_code in [429, 403, 104]:
+            request_url = self._redact_secrets(response.request.url or "")
+            safe_body = self._redact_secrets(body)
             msg = (
                 f"{response.status_code} Server Error: "
                 f"{response.reason} for path: {self.path} "
-                f"Full request url: {response.request.url} "
-                f"Response: {body}"
+                f"Full request url: {request_url} "
+                f"Response: {safe_body}"
             )
             raise RetriableInvalidCredentialsError(msg)
         elif 400 <= response.status_code < 500:
