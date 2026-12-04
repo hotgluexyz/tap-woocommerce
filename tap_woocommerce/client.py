@@ -150,7 +150,11 @@ class WooCommerceStream(RESTStream):
             prepared_request.headers["User-Agent"] = self.user_agents.get_random_user_agent()
         else:
             prepared_request.headers["User-Agent"] = self.config.get("user_agent")
-        response = self.requests_session.send(prepared_request, timeout=self.timeout)
+        try:
+            response = self.requests_session.send(prepared_request, timeout=self.timeout)
+        except requests.exceptions.ConnectionError as exc:
+            msg = self._redact_secrets(str(exc)) or f"Connection error for path: {self.path}"
+            raise RetriableAPIError(msg) from None
         if self._LOG_REQUEST_METRICS:
             extra_tags = {}
             if self._LOG_REQUEST_METRIC_URLS:
@@ -207,6 +211,7 @@ class WooCommerceStream(RESTStream):
         body = response.text
         if "html" in content_type:
             body = body.replace("\n", " ").replace("\r", " ")
+        safe_body = self._redact_secrets(body)
 
         if response.status_code == 401:
             raise InvalidCredentialsError(
@@ -218,7 +223,6 @@ class WooCommerceStream(RESTStream):
             return
         elif 500 <= response.status_code < 600 or response.status_code in [429, 403, 104]:
             request_url = self._redact_secrets(response.request.url or "")
-            safe_body = self._redact_secrets(body)
             msg = (
                 f"{response.status_code} Server Error: "
                 f"{response.reason} for path: {self.path} "
@@ -230,13 +234,13 @@ class WooCommerceStream(RESTStream):
             msg = (
                 f"{response.status_code} Client Error: "
                 f"{response.reason} for path: {self.path} "
-                f"Response: {body}"
+                f"Response: {safe_body}"
             )
             raise InvalidCredentialsError(msg)
         try:
             payload = response.json()
         except ValueError:
-            raise RetriableAPIError(f"Invalid JSON: {body}")
+            raise RetriableAPIError(f"Invalid JSON: {safe_body}")
 
         if response.status_code != 200 or (
             isinstance(payload, list)
