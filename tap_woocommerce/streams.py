@@ -52,6 +52,9 @@ class ProductsStream(WooCommerceStream):
         th.Property("price", th.CustomType({"type": ["string", "number"]})),
         th.Property("regular_price", th.CustomType({"type": ["string", "number"]})),
         th.Property("sale_price", th.CustomType({"type": ["string", "number"]})),
+        th.Property("cost_of_goods_sold", th.ObjectType(
+            th.Property("total_value", th.NumberType),
+        )),
         th.Property("date_on_sale_from", th.DateTimeType),
         th.Property("date_on_sale_to", th.DateTimeType),
         th.Property("price_html", th.StringType),
@@ -436,6 +439,9 @@ class ProductVarianceStream(WooCommerceStream):
     th.Property("price", th.CustomType({"type": ["string", "number"]})),
     th.Property("regular_price", th.CustomType({"type": ["string", "number"]})),
     th.Property("sale_price", th.CustomType({"type": ["string", "number"]})),
+    th.Property("cost_of_goods_sold", th.ObjectType(
+        th.Property("total_value", th.NumberType),
+    )),
     th.Property("date_on_sale_from", th.DateTimeType),
     th.Property("date_on_sale_from_gmt", th.DateTimeType),
     th.Property("date_on_sale_to", th.DateTimeType),
